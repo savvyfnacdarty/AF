@@ -314,7 +314,7 @@ label.f:has(.vide){color:var(--bad)}
   <div class="brand">
     <a href="index.html" title="Retour à l'accueil"><img id="brandLogo" alt="Académie Fnac Darty"></a>
     <div>
-      <h1>Attestations de formation <span id="appVersion" class="appver">v6.10</span></h1>
+      <h1>Attestations de formation <span id="appVersion" class="appver">v6.11</span></h1>
       <p>Habilitation électrique &amp; Règles de sécurité gaz</p>
     </div>
   </div>
@@ -1363,15 +1363,24 @@ async function readObjects(bytes){
       let p = h.bodyStart + sIdx + 6;
       if(raw[p]==="\r") p++;
       if(raw[p]==="\n") p++;
+      /* longueur du flux : directe (« /Length 2993 ») ou renvoyée à un autre objet (« /Length 29 0 R ») */
       let len = null;
-      const lm = /\/Length\s+(\d+)(?!\s+\d+\s+R)/.exec(dict);
-      if(lm) len = +lm[1];
+      const lm = /\/Length\s+(\d+)\b(?:\s+(\d+)\s+R\b)?/.exec(dict);
+      if(lm){
+        if(lm[2]===undefined) len = +lm[1];
+        else {
+          const lo = new RegExp("(?:^|[^0-9])" + lm[1] + "\\s+" + lm[2] + "\\s+obj\\s+(\\d+)\\s+endobj").exec(raw);
+          if(lo) len = +lo[1];
+        }
+      }
       let stop;
-      if(len!=null && raw.startsWith("endstream", p+len)) stop = p+len;
+      if(len!=null && /^[\r\n ]{0,4}endstream/.test(raw.substr(p+len, 13))) stop = p+len;
       else {
         const e = raw.indexOf("endstream", p);
         stop = e<0 ? h.bodyStart+end : e;
-        while(stop>p && (raw[stop-1]==="\n"||raw[stop-1]==="\r")) stop--;
+        /* un seul saut de ligne précède « endstream » : les octets 10 / 13 d'avant font partie des données compressées */
+        if(stop>p && raw[stop-1]==="\n") stop--;
+        if(stop>p && raw[stop-1]==="\r") stop--;
       }
       stream = bytes.subarray(p, stop);
     }
