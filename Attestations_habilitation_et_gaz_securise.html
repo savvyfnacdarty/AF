@@ -314,7 +314,7 @@ label.f:has(.vide){color:var(--bad)}
   <div class="brand">
     <a href="index.html" title="Retour à l'accueil"><img id="brandLogo" alt="Académie Fnac Darty"></a>
     <div>
-      <h1>Attestations de formation <span id="appVersion" class="appver">v6.11</span></h1>
+      <h1>Attestations de formation <span id="appVersion" class="appver">v6.12</span></h1>
       <p>Habilitation électrique &amp; Règles de sécurité gaz</p>
     </div>
   </div>
@@ -452,7 +452,7 @@ label.f:has(.vide){color:var(--bad)}
     <div class="hd">
       <div style="flex:1">
         <h2 id="wizTitle">Nouvelle session</h2>
-        <p id="wizSub">Déposez la feuille d'émargement : elle fournit l'intitulé, la date, le lieu, la durée, le n° de session, le formateur et la liste des participants.</p>
+        <p id="wizSub">Déposez la feuille d'émargement (ou un tableau de synthèse) : elle fournit l'intitulé, la date, le lieu, la durée, le n° de session, le formateur et la liste des participants.</p>
       </div>
       <div class="steps" id="wizSteps"><b>1 · Émargement</b> <span>2 · Vérification</span></div>
     </div>
@@ -3256,6 +3256,86 @@ function parseV5(items, lines, warnings){
 }
 
 /* ---------- point d'entrée ---------- */
+/* ---------- tableau de synthèse (PDF produit par cet outil, onglet 3) ---------- */
+function looksSynthese(lines){
+  const t = NOACC(lines.map(l=>l.text).join("\n"));
+  return /decision du formateur/.test(t) && /note qcm/.test(t) && /intitule du stage/.test(t);
+}
+/* Lecture par cellules : les traits du tableau donnent les colonnes et les lignes. */
+function parseSynthese(items, fileName){
+  const lines = toLines(items), rules = items.rules || {v:[]};
+  const all = lines.map(l=>l.text).join("\n");
+  const champ = re => { const m = re.exec(all); return m ? CLEAN(m[1]) : ""; };
+  const date = champ(/^Date : *(\d{1,2}\/\d{1,2}\/\d{4})/m);
+  const session = {
+    intitule: champ(/Intitulé du stage : *(.+)$/m),
+    lieu: champ(/^Lieu du Stage : *(.*?)(?: Ce formulaire.*| Formulaire spécifique.*)?$/m),
+    duree: champ(/^Durée du stage : *([\d.,]+)/m),
+    numero: champ(/^Numéro de session : *(.*?)(?: Ce formulaire.*| Formulaire spécifique.*| TECH.*)?$/m),
+    dateISO: isoFromFr(date), dateFinISO: isoFromFr(date), dateTxt: date,
+    formateur:"", siteIntervenant:"", organisme:""
+  };
+  const techAc = /Formulaire spécifique/.test(all);
+  const gaz = /gaz/i.test(session.intitule);
+  const rows = [], illisibles = [];
+  const pages = Array.from(new Set(items.map(i=>i.page))).sort((a,b)=>a-b);
+  for(const p of pages){
+    const its = items.filter(i=>i.page===p);
+    const head = its.find(i=>CLEAN(i.str)==="Note QCM");
+    if(!head) continue;
+    /* cellules des participants : traits verticaux d'une hauteur de ligne, sous l'en-tête */
+    const cells = rules.v.filter(v=>v.page===p && v.y1 < head.y && v.y1-v.y0 > 15 && v.y1-v.y0 < 25);
+    const uniq = (a,tol)=>a.sort((x,y)=>x-y).filter((v,i,t)=>!i || v-t[i-1]>tol);
+    const xs = uniq(cells.map(v=>v.x), 1.5);
+    const tops = uniq(cells.map(v=>v.y1), 3).reverse();
+    const elearning = its.some(i=>/^E\.?learning/i.test(CLEAN(i.str)));
+    const keys = ["filiale","site"];
+    if(its.some(i=>CLEAN(i.str)==="Matricule")) keys.push("matricule");
+    keys.push("nom","prenom");
+    if(elearning) keys.push("elOui","elNon");
+    keys.push("prOui","prNon","note","fav","def");
+    if(!gaz) keys.push("res");
+    if(xs.length !== keys.length+1) throw new Error("Tableau de synthèse non reconnu (colonnes inattendues) : utilisez le PDF exporté par le bouton « PDF » de l'onglet 3, ou la sauvegarde .json de la session.");
+    for(const top of tops){
+      const c = {};
+      keys.forEach((k,j)=>{
+        c[k] = CLEAN(its.filter(i=>i.y<=top+1 && i.y>top-19 && i.x>=xs[j]-0.5 && i.x<xs[j+1]-0.5)
+          .sort((a,b)=> Math.abs(a.y-b.y)>2 ? b.y-a.y : a.x-b.x).map(i=>i.str).join(" "));
+      });
+      if(!c.nom && !c.prenom) continue;
+      const avis = c.res ? "R" : (c.fav ? "F" : (/absent/i.test(c.def) ? "A" : (c.def ? "D" : "")));
+      if(!avis) illisibles.push(CLEAN(c.nom+" "+c.prenom));
+      rows.push({
+        filiale:c.filiale||"", site:c.site||"", matricule:c.matricule||"", nom:c.nom, prenom:c.prenom,
+        elearn: (c.elNon || (!elearning && avis==="A")) ? "NON" : "OUI",
+        pratique: c.prNon ? "NON" : "OUI",
+        note:c.note||"", avis: avis || "F", absent: avis==="A"
+      });
+    }
+  }
+  /* pied de page : intervenant (nom + site) et organisme */
+  const hI = items.find(i=>/^Nom, Prénom et site/.test(CLEAN(i.str)));
+  const hO = items.find(i=>/^Entreprise/.test(CLEAN(i.str)));
+  if(hI && hO){
+    const dessous = items.filter(i=>i.page===hI.page && i.y<hI.y-4 && i.y>hI.y-30);
+    const fin = hO.x + (hO.x - hI.x)*0.88;
+    const g = dessous.filter(i=>i.x<hO.x-3).map(i=>i.str).join("   ").trim().split(/\s{2,}/);
+    session.formateur = g[0] || ""; session.siteIntervenant = g.slice(1).join(" ");
+    session.organisme = CLEAN(dessous.filter(i=>i.x>=hO.x-3 && i.x<fin).map(i=>i.str).join(" "));
+  }
+  const up = String(fileName||"").toUpperCase();
+  const perimetre = PERIMETRES.find(x=>up.indexOf("_"+x+"_")>=0) || "";
+  const warnings = [], errors = [];
+  if(!rows.length) errors.push("Aucun participant n'a été lu sur ce tableau de synthèse.");
+  if(!session.intitule) errors.push("Intitulé du stage introuvable : renseignez-le ci-dessous.");
+  if(!session.dateISO) errors.push("Date de session introuvable : renseignez-la ci-dessous.");
+  if(!session.numero) warnings.push("N° de session absent du tableau — à saisir ci-dessous.");
+  if(!perimetre) warnings.push("Périmètre de formation non trouvé dans le nom du fichier — à choisir ci-dessous.");
+  if(illisibles.length) warnings.push("Aucune décision cochée pour : " + illisibles.join(", ") + " — « Favorable » proposé, à vérifier.");
+  warnings.push("Le tableau de synthèse ne contient pas le type de formation (Initiale / Recyclage)" + (gaz ? "" : " ni la fonction ni le signataire du titre") + " : à compléter. La feuille d'émargement et la capture QCM ne sont pas jointes à la session.");
+  return {session, rows, warnings, errors, perimetre, techAc, synthese:true, formatLabel:"tableau de synthèse"};
+}
+
 function parseEmargement(items, opts){
   const lines = toLines(items);
   const warnings = [];
@@ -5021,16 +5101,16 @@ function renderWizard(){
   const body = $("#wizBody"), foot = $("#wizFoot"), steps = $("#wizSteps");
   if(WZ.step==="drop"){
     steps.innerHTML = "<b>1 · Émargement</b> <span>2 · Vérification</span>";
-    $("#wizSub").textContent = "Déposez la feuille d'émargement : elle fournit l'intitulé, la date, le lieu, la durée, le n° de session, le formateur et la liste des participants.";
+    $("#wizSub").textContent = "Déposez la feuille d'émargement (ou un tableau de synthèse) : elle fournit l'intitulé, la date, le lieu, la durée, le n° de session, le formateur et la liste des participants.";
     body.innerHTML = `
       <div class="drop" id="dropzone">
-        <h3>${WZ.busy ? "Lecture du PDF…" : "Déposez le PDF d'émargement ici (ou une sauvegarde .json)"}</h3>
+        <h3>${WZ.busy ? "Lecture du PDF…" : "Déposez ici le PDF d'émargement ou le tableau de synthèse (ou une sauvegarde .json)"}</h3>
         <p id="wizStatus">${WZ.busy ? esc(WZ.status || "Extraction de l'en-tête et des participants.") : "ou choisissez le fichier sur votre poste"}</p>
         <button class="primary" id="pickPdf"${WZ.busy?" disabled":""}>Choisir un fichier PDF ou .json</button>
       </div>
       ${WZ.error ? `<div class="msg err">${esc(WZ.error)}</div>` : ""}
       <p class="hint">Le PDF d'origine (avant impression et signature) est lu directement. Une feuille <strong>scannée</strong> (image, sans texte) est lue par reconnaissance de caractères pour le modèle Adecco Training (page à l'endroit ou pivotée, sens détecté automatiquement) : vérifiez alors les noms et les absents à l'étape suivante (connexion Internet requise la première fois). Les feuilles protégées en écriture sont acceptées.</p>
-      <p class="hint">Modèles reconnus automatiquement : feuille «&nbsp;Formation / Participants&nbsp;» (2026), feuille «&nbsp;extraction des signatures&nbsp;» (matricule + site), feuille «&nbsp;Intitulé de la session / Code session&nbsp;», feuille «&nbsp;Adecco Training&nbsp;» (Client / Nom Prénom / Matin / Après-midi, PDF ou scan) et ancien tableau «&nbsp;Filiale / Site / Nom / Prénom&nbsp;».</p>`;
+      <p class="hint">Modèles reconnus automatiquement : feuille «&nbsp;Formation / Participants&nbsp;» (2026), feuille «&nbsp;extraction des signatures&nbsp;» (matricule + site), feuille «&nbsp;Intitulé de la session / Code session&nbsp;», feuille «&nbsp;Adecco Training&nbsp;» (Client / Nom Prénom / Matin / Après-midi, PDF ou scan) et ancien tableau «&nbsp;Filiale / Site / Nom / Prénom&nbsp;». Le <strong>tableau de synthèse</strong> exporté en PDF par l'outil est aussi relu, avec les validations, notes et avis.</p>`;
     const saved = hasSaved();
     foot.innerHTML = `<button id="wizCancel" class="ghost">Annuler</button>
       <div class="spacer"></div>
@@ -5069,11 +5149,11 @@ function renderWizard(){
         <button class="tiny ghost" id="wSwapAll">⇄ Permuter nom / prénom</button>
       </div>
       <div class="prevwrap"><table class="prev">
-        <thead><tr><th>#</th><th>Nom</th><th>Prénom</th><th>Matricule</th><th>Site</th><th>Filiale</th><th>Absent</th></tr></thead>
-        <tbody>${p.rows.map((r,i)=>`<tr><td>${i+1}</td><td><strong>${esc((r.nom||"").toUpperCase())}</strong></td><td>${esc(r.prenom)}</td><td>${esc(matriculeOK(r.matricule))}</td><td>${esc(r.site)}</td><td>${esc(r.filiale)}</td><td style="text-align:center"><input type="checkbox" data-wabs="${i}" aria-label="Absent"${r.avis==="A"?" checked":""}></td></tr>`).join("")
-          || `<tr><td colspan="7" style="padding:16px;text-align:center;color:var(--muted)">Aucun participant lu — vous pourrez les saisir ensuite.</td></tr>`}</tbody>
+        <thead><tr><th>#</th><th>Nom</th><th>Prénom</th><th>Matricule</th><th>Site</th><th>Filiale</th>${p.res.synthese ? "<th>E-learning</th><th>Pratique</th><th>Note</th><th>Avis</th>" : "<th>Absent</th>"}</tr></thead>
+        <tbody>${p.rows.map((r,i)=>`<tr><td>${i+1}</td><td><strong>${esc((r.nom||"").toUpperCase())}</strong></td><td>${esc(r.prenom)}</td><td>${esc(matriculeOK(r.matricule))}</td><td>${esc(r.site)}</td><td>${esc(r.filiale)}</td>${p.res.synthese ? `<td>${esc(r.elearn)}</td><td>${esc(r.pratique)}</td><td>${esc(r.note)}</td><td>${esc(AVIS_COURT[r.avis]||"")}</td>` : `<td style="text-align:center"><input type="checkbox" data-wabs="${i}" aria-label="Absent"${r.avis==="A"?" checked":""}></td>`}</tr>`).join("")
+          || `<tr><td colspan="${p.res.synthese?10:7}" style="padding:16px;text-align:center;color:var(--muted)">Aucun participant lu — vous pourrez les saisir ensuite.</td></tr>`}</tbody>
       </table></div>
-      <p class="hint">Le matricule et le site sont lus sur la feuille&nbsp;; la <strong>filiale</strong> reste à saisir à la main (bouton «&nbsp;Filiale / site pour tous…&nbsp;» dans l'onglet&nbsp;1).</p>`;
+      <p class="hint"${p.res.synthese?" hidden":""}>Le matricule et le site sont lus sur la feuille&nbsp;; la <strong>filiale</strong> reste à saisir à la main (bouton «&nbsp;Filiale / site pour tous…&nbsp;» dans l'onglet&nbsp;1).</p>`;
     foot.innerHTML = `<button id="wizBack" class="ghost">← Choisir un autre fichier</button>
       <div class="spacer"></div>
       <button id="wizAppend" class="ghost">Ajouter à la session en cours</button>
@@ -5254,12 +5334,15 @@ async function handlePdf(file){
       res = finalizeEmargement(scanned, {fileName: file.name || ""});
     } else {
       /* le nom du fichier sert de repli pour le n° de session (« HE 3552.pdf ») */
-      res = parseEmargement(items, {fileName: file.name || ""});
+      res = looksSynthese(toLines(items)) ? parseSynthese(items, file.name || "")
+                                          : parseEmargement(items, {fileName: file.name || ""});
     }
+    const syn = !!res.synthese;
     const guess = guessType(res.session.intitule) || {type:S.session.type, habilitation:S.session.habilitation};
     WZ.busy = false;
     WZ.parsed = {
-      file:{name:attName(file.name,"feuille_emargement.pdf"), bytes:rawCopy},
+      /* un tableau de synthèse n'est pas joint comme feuille d'émargement */
+      file: syn ? null : {name:attName(file.name,"feuille_emargement.pdf"), bytes:rawCopy},
       res,
       rows: res.rows.map(r=>Object.assign(blankRow(),{
         filiale:r.filiale || "", site:r.site || r.etab || "", etab:r.etab || "",
@@ -5269,14 +5352,15 @@ async function handlePdf(file){
         avis: r.absent ? "A" : "F",
         elearn: r.absent ? "NON" : "OUI",
         pratique: r.absent ? "NON" : "OUI"
-      })),
+      }, syn ? {avis:r.avis, elearn:r.elearn, pratique:r.pratique, note:r.note} : {})),
       form:{
         type:guess.type, habilitation:guess.habilitation,
         intitule:res.session.intitule, numero:res.session.numero,
         dateDebut:res.session.dateISO, dateFin:res.session.dateFinISO || res.session.dateISO,
         lieu:res.session.lieu, duree:res.session.duree || "7",
         formateur:res.session.formateur || "",
-        defautType: S.session.defautType || "Recyclage"
+        defautType: S.session.defautType || "Recyclage",
+        perimetre: res.perimetre || ""
       }
     };
     WZ.step = "review";
@@ -5330,6 +5414,13 @@ function wizardApply(replace){
     formateur:(p.form.formateur||"").trim(),
     defautType: normType(p.form.defautType) || "Recyclage"
   };
+  if(p.res.synthese){
+    header.techAc = p.res.techAc;
+    if(p.res.session.siteIntervenant) header.siteIntervenant = p.res.session.siteIntervenant;
+    if(p.res.session.organisme) header.organisme = p.res.session.organisme;
+    /* intitulé personnalisé sur le tableau : conservé tel quel */
+    if(intitule && intitule !== autoTitle(header)){ header.intitule = intitule; header.intituleAuto = false; }
+  }
   if(replace){ ATT = {emarg:[], qcm:[]}; S = {session:Object.assign(blankSession(), header), rows:p.rows.map(r=>Object.assign({},r)), sig:blankSig()}; }
   else { S.rows = S.rows.concat(p.rows.map(r=>Object.assign({},r))); if(!S.session.formateur) S.session.formateur = header.formateur; if(!S.session.perimetre) S.session.perimetre = header.perimetre; }
   if(p.file) ATT.emarg.push(p.file);
