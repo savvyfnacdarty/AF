@@ -314,7 +314,7 @@ label.f:has(.vide){color:var(--bad)}
   <div class="brand">
     <a href="index.html" title="Retour à l'accueil"><img id="brandLogo" alt="Académie Fnac Darty"></a>
     <div>
-      <h1>Attestations de formation <span id="appVersion" class="appver">v6.12</span></h1>
+      <h1>Attestations de formation <span id="appVersion" class="appver">v6.13</span></h1>
       <p>Habilitation électrique &amp; Règles de sécurité gaz</p>
     </div>
   </div>
@@ -3256,7 +3256,7 @@ function parseV5(items, lines, warnings){
 }
 
 /* ---------- point d'entrée ---------- */
-/* ---------- tableau de synthèse (PDF produit par cet outil, onglet 3) ---------- */
+/* ---------- tableau de synthèse (PDF de l'outil, onglet 3, ou formulaire Académie issu d'Excel) ---------- */
 function looksSynthese(lines){
   const t = NOACC(lines.map(l=>l.text).join("\n"));
   return /decision du formateur/.test(t) && /note qcm/.test(t) && /intitule du stage/.test(t);
@@ -3278,6 +3278,7 @@ function parseSynthese(items, fileName){
   const techAc = /Formulaire spécifique/.test(all);
   const gaz = /gaz/i.test(session.intitule);
   const rows = [], illisibles = [];
+  let inverses = 0;
   const pages = Array.from(new Set(items.map(i=>i.page))).sort((a,b)=>a-b);
   for(const p of pages){
     const its = items.filter(i=>i.page===p);
@@ -3286,8 +3287,8 @@ function parseSynthese(items, fileName){
     /* cellules des participants : traits verticaux d'une hauteur de ligne, sous l'en-tête */
     const cells = rules.v.filter(v=>v.page===p && v.y1 < head.y && v.y1-v.y0 > 15 && v.y1-v.y0 < 25);
     const uniq = (a,tol)=>a.sort((x,y)=>x-y).filter((v,i,t)=>!i || v-t[i-1]>tol);
-    const xs = uniq(cells.map(v=>v.x), 1.5);
-    const tops = uniq(cells.map(v=>v.y1), 3).reverse();
+    let xs = uniq(cells.map(v=>v.x), 1.5);
+    let bands = uniq(cells.map(v=>v.y1), 3).reverse().map(t=>({haut:t+1, bas:t-19}));
     const elearning = its.some(i=>/^E\.?learning/i.test(CLEAN(i.str)));
     const keys = ["filiale","site"];
     if(its.some(i=>CLEAN(i.str)==="Matricule")) keys.push("matricule");
@@ -3295,14 +3296,26 @@ function parseSynthese(items, fileName){
     if(elearning) keys.push("elOui","elNon");
     keys.push("prOui","prNon","note","fav","def");
     if(!gaz) keys.push("res");
+    if(xs.length !== keys.length+1){
+      /* formulaire Excel : bordures tracées d'un seul tenant ou par morceaux, pas cellule par cellule */
+      xs = uniq(rules.v.filter(v=>v.page===p && v.y0 < head.y-30).map(v=>v.x), 3);
+      const pied = its.find(i=>/^Nom, Prénom et site/.test(CLEAN(i.str)));
+      const ys = uniq(rules.h.filter(h=>h.page===p && xs.length>3 && h.x0 <= xs[2]+3 && h.x1 >= xs[3]-3
+                   && h.y < head.y && h.y > (pied ? pied.y+3 : 0)).map(h=>h.y), 3).reverse();
+      bands = ys.slice(0,-1).map((y,k)=>({haut:y, bas:ys[k+1]}));
+    }
     if(xs.length !== keys.length+1) throw new Error("Tableau de synthèse non reconnu (colonnes inattendues) : utilisez le PDF exporté par le bouton « PDF » de l'onglet 3, ou la sauvegarde .json de la session.");
-    for(const top of tops){
+    for(const b of bands){
       const c = {};
       keys.forEach((k,j)=>{
-        c[k] = CLEAN(its.filter(i=>i.y<=top+1 && i.y>top-19 && i.x>=xs[j]-0.5 && i.x<xs[j+1]-0.5)
+        c[k] = CLEAN(its.filter(i=>i.y<=b.haut && i.y>b.bas && i.x>=xs[j]-0.5 && i.x<xs[j+1]-0.5)
           .sort((a,b)=> Math.abs(a.y-b.y)>2 ? b.y-a.y : a.x-b.x).map(i=>i.str).join(" "));
       });
-      if(!c.nom && !c.prenom) continue;
+      if(/^0?$/.test(c.nom) && /^0?$/.test(c.prenom)) continue;
+      /* « DGO / DGE / DIF » saisi en colonne Site : c'est la filiale, on remet dans le bon ordre */
+      if(/^(DGO|DGE|DIF)$/i.test(c.site) && !/^(DGO|DGE|DIF)$/i.test(c.filiale)){
+        const t = c.filiale; c.filiale = c.site; c.site = t; inverses++;
+      }
       const avis = c.res ? "R" : (c.fav ? "F" : (/absent/i.test(c.def) ? "A" : (c.def ? "D" : "")));
       if(!avis) illisibles.push(CLEAN(c.nom+" "+c.prenom));
       rows.push({
@@ -3318,9 +3331,11 @@ function parseSynthese(items, fileName){
   const hO = items.find(i=>/^Entreprise/.test(CLEAN(i.str)));
   if(hI && hO){
     const dessous = items.filter(i=>i.page===hI.page && i.y<hI.y-4 && i.y>hI.y-30);
-    const fin = hO.x + (hO.x - hI.x)*0.88;
+    /* bord droit de la case « organisme » (sur le formulaire Excel, une note la suit) */
+    const bords = rules.v.filter(v=>v.page===hI.page && v.x > hO.x+20 && v.y0 < hI.y-12 && v.y1 > hI.y-12).map(v=>v.x);
+    const fin = Math.min(hO.x + (hO.x - hI.x)*0.88, ...bords);
     const g = dessous.filter(i=>i.x<hO.x-3).map(i=>i.str).join("   ").trim().split(/\s{2,}/);
-    session.formateur = g[0] || ""; session.siteIntervenant = g.slice(1).join(" ");
+    session.formateur = (g[0] || "").replace(/^(M\.|Mr|Mme|Mlle|M)\s+/i, ""); session.siteIntervenant = g.slice(1).join(" ");
     session.organisme = CLEAN(dessous.filter(i=>i.x>=hO.x-3 && i.x<fin).map(i=>i.str).join(" "));
   }
   const up = String(fileName||"").toUpperCase();
@@ -3331,6 +3346,7 @@ function parseSynthese(items, fileName){
   if(!session.dateISO) errors.push("Date de session introuvable : renseignez-la ci-dessous.");
   if(!session.numero) warnings.push("N° de session absent du tableau — à saisir ci-dessous.");
   if(!perimetre) warnings.push("Périmètre de formation non trouvé dans le nom du fichier — à choisir ci-dessous.");
+  if(inverses) warnings.push("Filiale et site inversés sur le tableau (" + inverses + " ligne" + (inverses>1?"s":"") + ") : DGO / DGE / DIF replacé en Filiale — à vérifier.");
   if(illisibles.length) warnings.push("Aucune décision cochée pour : " + illisibles.join(", ") + " — « Favorable » proposé, à vérifier.");
   warnings.push("Le tableau de synthèse ne contient pas le type de formation (Initiale / Recyclage)" + (gaz ? "" : " ni la fonction ni le signataire du titre") + " : à compléter. La feuille d'émargement et la capture QCM ne sont pas jointes à la session.");
   return {session, rows, warnings, errors, perimetre, techAc, synthese:true, formatLabel:"tableau de synthèse"};
