@@ -4196,6 +4196,16 @@ function requirePerimetre(){
 /* ---------------- sauvegarde complète de la session (.json) ---------------- */
 function bkToB64(u8){ let s="", ch=0x8000; for(let i=0;i<u8.length;i+=ch) s += String.fromCharCode.apply(null, u8.subarray(i,i+ch)); return btoa(s); }
 function bkFromB64(b){ const s=atob(b), u=new Uint8Array(s.length); for(let i=0;i<s.length;i++) u[i]=s.charCodeAt(i); return u; }
+/* signature du formateur : si elle est proposée automatiquement (non dessinée), l'image est figée dans le .json
+   pour que l'administrateur retrouve exactement la même signature, même si le nom est corrigé ensuite */
+function sigPourSauvegarde(){
+  const sg = JSON.parse(JSON.stringify(S.sig));
+  if(sg.formateur && sg.formateur.mode==="auto"){
+    const img = sigImage("formateur");
+    if(img){ sg.formateur.mode = "image"; sg.formateur.data = img; sg.formateur.ratio = sigRatio("formateur"); }
+  }
+  return sg;
+}
 function sessionBackup(){
   const s = S.session;
   return {
@@ -4209,7 +4219,7 @@ function sessionBackup(){
     date_session:s.dateDebut, date_fin_session:s.dateFin,
     nombre_stagiaires:S.rows.length,
     /* données de restauration : lues telles quelles par « Ouvrir (.json) » */
-    session:s, rows:S.rows, sig:S.sig,
+    session:s, rows:S.rows, sig:sigPourSauvegarde(),
     pieces_jointes:{
       emargement:ATT.emarg.map(f=>({nom:f.name, base64:bkToB64(f.bytes)})),
       resultats_qcm:ATT.qcm.map(f=>({nom:f.name, base64:bkToB64(f.bytes)}))
