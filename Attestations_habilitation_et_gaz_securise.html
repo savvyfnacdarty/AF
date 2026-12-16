@@ -314,7 +314,7 @@ label.f:has(.vide){color:var(--bad)}
   <div class="brand">
     <a href="index.html" title="Retour à l'accueil"><img id="brandLogo" alt="Académie Fnac Darty"></a>
     <div>
-      <h1>Attestations de formation <span id="appVersion" class="appver">v6.13</span></h1>
+      <h1>Attestations de formation <span id="appVersion" class="appver">v6.17</span></h1>
       <p>Habilitation électrique &amp; Règles de sécurité gaz</p>
     </div>
   </div>
@@ -423,7 +423,7 @@ label.f:has(.vide){color:var(--bad)}
     <button id="btnPdfAll" class="primary">Télécharger un PDF par participant</button>
     <button id="btnPdfMerge" class="ghost">Un seul PDF (toutes les attestations)</button>
     <button id="btnPrintAll" class="ghost">Imprimer</button>
-    <span class="hint" style="margin:0">Nom de fichier&nbsp;: <code>Att_HE_Prenom.Nom.pdf</code> (<code>Att_GAZ_…</code> pour le gaz). Le titre d'habilitation s'édite dans l'onglet&nbsp;5.</span>
+    <span class="hint" style="margin:0">Nom de fichier&nbsp;: <code>AF_AAAA-MM-JJ_Prenom_Nom_Attestation.pdf</code> (<code>DF_…</code> si avis défavorable ; date = fin de validité). Le titre d'habilitation s'édite dans l'onglet&nbsp;5.</span>
   </div>
   <div class="stage"><div class="doclist" id="atHost"></div></div>
 </section>
@@ -440,7 +440,7 @@ label.f:has(.vide){color:var(--bad)}
     <button id="btnPdfTitres" class="ghost">Télécharger un Word par participant</button>
     <button id="btnPdfTitresMerge" class="ghost">Un seul Word (tous les titres)</button>
     <button id="btnPrintTitres" class="ghost">Imprimer l'aperçu</button>
-    <span class="hint" style="margin:0">Un titre est édité pour chaque avis favorable. Nom de fichier&nbsp;: <code>Titre_HE_Prenom.Nom.pdf</code> (ou <code>.docx</code> en Word)</span>
+    <span class="hint" style="margin:0">Un titre est édité pour chaque avis favorable. Nom de fichier&nbsp;: <code>AF_AAAA-MM-JJ_Prenom_Nom_Titre_Habilitation.pdf</code> (ou <code>.docx</code> en Word)</span>
   </div>
   <div class="stage"><div class="doclist" id="ttHost"></div></div>
 </section>
@@ -3813,7 +3813,27 @@ function pdfAttestGaz(d, S, r, A){
 
 function pdfAttestation(S, r, A, doc){
   const d = doc || newDoc("portrait");
-  return S.session.type==="gaz" ? pdfAttestGaz(d, S, r, A) : pdfAttestElec(d, S, r, A);
+  const out = S.session.type==="gaz" ? pdfAttestGaz(d, S, r, A) : pdfAttestElec(d, S, r, A);
+  if(r.avis==="D") filigrane(out, "AVIS DÉFAVORABLE");
+  else if(r.avis==="A") filigrane(out, "ABSENT");
+  return out;
+}
+/* filigrane rouge « AVIS DÉFAVORABLE » en diagonale sur la page courante (attestations électrique et gaz) */
+function filigrane(d, txt){
+  const W = d.internal.pageSize.getWidth(), H = d.internal.pageSize.getHeight();
+  const th = Math.atan2(H, W), diag = Math.sqrt(W*W + H*H);      /* diagonale coin à coin */
+  d.saveGraphicsState();
+  try{ d.setGState(new d.GState({opacity:0.28})); }catch(e){}
+  d.setTextColor(210,0,0); d.setFont("helvetica","bold"); d.setFontSize(100);
+  const w100 = d.getTextWidth(txt);                               /* largeur à 100 pt (unités du document) */
+  const fs = 100 * (diag*0.92) / w100, w = w100 * fs/100;        /* texte sur ~92 % de la diagonale */
+  d.setFontSize(fs);
+  const mmPerPt = 25.4/72, cap = fs*mmPerPt*0.36;                 /* demi-hauteur des capitales, pour centrer */
+  const c = Math.cos(th), s = Math.sin(th);
+  const x = W/2 - (w/2)*c + cap*s, y = H/2 + (w/2)*s + cap*c;
+  d.text(txt, x, y, {angle: th*180/Math.PI});
+  d.restoreGraphicsState();
+  d.setTextColor(0,0,0);
 }
 function pdfAttestations(S, rows, A){
   const d = newDoc("portrait");
@@ -4162,7 +4182,7 @@ function fullName(r){ return [(r.nom||"").toUpperCase(), r.prenom].filter(Boolea
 
 /* ---------------- périmètre de formation & nommage des fichiers ----------------
    Fichiers de session : Date_Périmètre_Thème   (ex. 2026-03-15_EXP-FNAC_HE)
-   Fichiers individuels : Att_HE_Prenom.Nom.pdf · Att_GAZ_Prenom.Nom.pdf · Titre_HE_Prenom.Nom.pdf */
+   Fichiers individuels : AF|DF_AAAA-MM-JJ_Prenom_Nom_Attestation.pdf · …_Titre_Habilitation.pdf */
 const PERIMETRES = ["EXP-FNAC","EXP-DGO","EXP-DIF","EXP-DGE","OPE-DGO","OPE-DIF","OPE-DGE","OPE-FNAC","SIEGE"];
 function themeCode(){ return S.session.type==="gaz" ? "GAZ" : "HE"; }
 function dateSessionISO(){ return String(S.session.dateDebut || S.session.dateFin || todayISO()).slice(0,10); }
@@ -4180,8 +4200,21 @@ function partFichier(v){
 function personneFichier(r){
   return [partFichier(r.prenom), partFichier(r.nom)].filter(Boolean).join(".") || "participant";
 }
-const nomAtt   = r => "Att_" + themeCode() + "_" + personneFichier(r) + ".pdf";
-const nomTitre = (r, ext) => "Titre_HE_" + personneFichier(r) + "." + (ext||"pdf");
+/* AF_/DF_ + date de fin de validité (AAAA-MM-JJ) + Prenom_Nom + _Attestation | _Titre_Habilitation
+   AF = avis favorable (y compris sous réserves) · DF = avis défavorable ou absent
+   validité = date de fin de session + N ans − 1 jour (gaz : 3 ans) */
+function finValiditeISO(){
+  const s = S.session, iso = s.dateFin || s.dateDebut;
+  if(!iso) return "date-inconnue";
+  const d = new Date(iso); if(isNaN(d)) return "date-inconnue";
+  const ans = s.type==="gaz" ? 3 : (parseInt(s.titreDuree,10) || 3);
+  d.setFullYear(d.getFullYear() + ans); d.setDate(d.getDate() - 1);
+  return d.toISOString().slice(0,10);
+}
+function prefixeAvis(r){ return avisOk(r.avis) ? "AF" : "DF"; }
+function personneFichierUnd(r){ return personneFichier(r).replace(/\./g,"_"); }
+const nomAtt   = r => prefixeAvis(r) + "_" + finValiditeISO() + "_" + personneFichierUnd(r) + "_Attestation.pdf";
+const nomTitre = (r, ext) => prefixeAvis(r) + "_" + finValiditeISO() + "_" + personneFichierUnd(r) + "_Titre_Habilitation." + (ext||"pdf");
 /* contrôle bloquant : aucun fichier n'est généré sans périmètre */
 function requirePerimetre(){
   const okP = PERIMETRES.indexOf(S.session.perimetre)>=0, okN = !!numeroFichier();
